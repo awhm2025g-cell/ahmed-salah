@@ -4,8 +4,7 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import { doc, getDoc, collection, query, getDocs, limit, orderBy } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { localDb, toMillisSafe } from '../lib/localDb';
 import { GlassCard, GlassButton } from '../components/ui/Glass';
 import { useAuth } from '../contexts/AuthContext';
 import { cn } from '../lib/utils';
@@ -67,22 +66,21 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
 
   // Cache key based on data signature
   const getCacheKey = (teachers: any[], evals: any[]) => {
-    const lastEval = evals.length > 0 ? Math.max(...evals.map(e => e.createdAt?.seconds || 0)) : 0;
+    const lastEval = evals.length > 0 ? Math.max(...evals.map(e => toMillisSafe(e.createdAt))) : 0;
     return `ai_insight_${teachers.length}_${evals.length}_${lastEval}`;
   };
 
   useEffect(() => {
     const fetchDashboardData = async () => {
-      const cSnap = await getDoc(doc(db, 'config', 'app'));
-      const appConfig = cSnap.exists() ? cSnap.data() : null;
+      const appConfig = localDb.getConfig();
       setConfig(appConfig);
 
-      const teachersSnap = await getDocs(collection(db, 'teachers'));
-      const evalsSnap = await getDocs(collection(db, 'evaluations'));
-      const usersSnap = await getDocs(collection(db, 'users'));
+      const allTeachers = localDb.getTeachers();
+      const allEvals = localDb.getEvaluations();
+      const allUsers = localDb.getUsers();
 
-      let teachers = teachersSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as any));
-      let evals = evalsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as any));
+      let teachers = [...allTeachers];
+      let evals = [...allEvals];
 
       // Filter for Supervisor
       if (profile?.role === UserRole.SUPERVISOR) {
@@ -90,16 +88,15 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
         const myTeacherIds = new Set(teachers.map(t => t.id));
         evals = evals.filter(e => myTeacherIds.has(e.teacherId) || e.evaluatorId === profile.uid);
       } else if (profile?.role !== UserRole.ADMIN && profile?.role !== UserRole.SUPERVISION_DIRECTOR && profile?.stage && profile.stage !== EducationStage.ALL) {
-        // Stage-based filtering for other roles
         teachers = teachers.filter(t => t.stage === profile.stage);
         const myTeacherIds = new Set(teachers.map(t => t.id));
         evals = evals.filter(e => myTeacherIds.has(e.teacherId));
       }
-      
-      const rawAvg = evals.length > 0 
-        ? evals.reduce((acc: number, curr: any) => acc + (curr.totalScore || 0), 0) / evals.length 
+
+      const rawAvg = evals.length > 0
+        ? evals.reduce((acc: number, curr: any) => acc + (curr.totalScore || 0), 0) / evals.length
         : 0;
-      
+
       const localCriteria = appConfig?.criteria || EVALUATION_CRITERIA;
       const localMaxScore = localCriteria.reduce((sum: number, c: any) => sum + (c.maxScore || 10), 0);
       const normalizedAvg = (rawAvg / localMaxScore) * 100;
@@ -107,17 +104,17 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
       const staleEvals = evals.filter(e => {
         if (e.status !== 'draft' && e.status !== 'submitted') return false;
         const fourteenDaysAgo = Date.now() - (14 * 24 * 60 * 60 * 1000);
-        const createdAt = e.createdAt?.toMillis ? e.createdAt.toMillis() : new Date(e.createdAt).getTime();
-        return createdAt < fourteenDaysAgo;
+        const createdAt = toMillisSafe(e.createdAt);
+        return createdAt > 0 && createdAt < fourteenDaysAgo;
       });
 
       setStaleEvaluations(staleEvals);
 
       setStats({
-        teachersCount: teachersSnap.size,
-        evaluationsCount: evalsSnap.size,
+        teachersCount: allTeachers.length,
+        evaluationsCount: allEvals.length,
         averageScore: Math.round(normalizedAvg),
-        activeUsers: usersSnap.size,
+        activeUsers: allUsers.length,
         draftCount: evals.filter(e => e.status === 'draft').length,
         submittedCount: evals.filter(e => e.status === 'submitted').length,
         approvedCount: evals.filter(e => e.status === 'approved').length,
@@ -141,10 +138,15 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
       });
       setStageStats(sStats);
 
-      // Get 5 recent evaluations
-      const q = query(collection(db, 'evaluations'), orderBy('createdAt', 'desc'), limit(5));
-      const recentSnap = await getDocs(q);
-      setRecentEvaluations(recentSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+      // Get 5 recent evaluations with teacherName resolved
+      const recent = [...evals]
+        .sort((a, b) => toMillisSafe(b.createdAt) - toMillisSafe(a.createdAt))
+        .slice(0, 5)
+        .map(ev => ({
+          ...ev,
+          teacherName: allTeachers.find(t => t.id === ev.teacherId)?.name || 'معلم مجهول'
+        }));
+      setRecentEvaluations(recent);
 
       // Check for cached AI insight
       const cacheKey = getCacheKey(teachers, evals);
@@ -152,13 +154,12 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
       if (cached) {
         setAiInsight(cached);
       } else if (evals.length >= 3) {
-        // Auto-trigger if we have enough data and no cache
         triggerAI(teachers, evals);
       }
     };
 
     fetchDashboardData().catch(console.error);
-  }, []);
+  }, [profile]);
 
   const triggerAI = async (teachers: any[], evals: any[]) => {
     setIsAiLoading(true);
@@ -178,10 +179,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
   const handleGenerateAI = async () => {
     setIsAiLoading(true);
     try {
-      const teachersSnap = await getDocs(collection(db, 'teachers'));
-      const evalsSnap = await getDocs(collection(db, 'evaluations'));
-      const teachers = teachersSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as any));
-      const evals = evalsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as any));
+      const teachers = localDb.getTeachers();
+      const evals = localDb.getEvaluations();
 
       const insight = await analyzeOverallPerformance(teachers, evals);
       setAiInsight(insight);
@@ -460,8 +459,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
                       )}>
                         {(() => {
                           const fourteenDaysAgo = Date.now() - (14 * 24 * 60 * 60 * 1000);
-                          const createdAt = ev.createdAt?.toMillis ? ev.createdAt.toMillis() : new Date(ev.createdAt).getTime();
-                          const isStale = (ev.status === 'draft' || ev.status === 'submitted') && createdAt < fourteenDaysAgo;
+                          const createdAt = toMillisSafe(ev.createdAt);
+                          const isStale = (ev.status === 'draft' || ev.status === 'submitted') && createdAt > 0 && createdAt < fourteenDaysAgo;
                           return (
                             <>
                               {isStale && <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />}

@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { localDb } from '../lib/localDb';
 import { cn } from '../lib/utils';
 import { GlassCard, GlassButton } from '../components/ui/Glass';
 import { Printer, Save, Image as ImageIcon, Layout, Type, Loader2, Eye, BrainCircuit } from 'lucide-react';
@@ -45,11 +44,8 @@ export const PrintSettingsPage: React.FC = () => {
   useEffect(() => {
     const fetchConfig = async () => {
       try {
-        const docRef = doc(db, 'config', 'app');
-        const docSnap = await getDoc(docRef);
-        if (docSnap.exists()) {
-          setConfig(prev => ({ ...prev, ...docSnap.data() }));
-        }
+        const stored = localDb.getConfig();
+        setConfig(prev => ({ ...prev, ...stored }));
       } catch (error) {
         console.error('Error fetching config:', error);
       } finally {
@@ -62,12 +58,9 @@ export const PrintSettingsPage: React.FC = () => {
   const handleSave = async () => {
     setSaving(true);
     try {
-      await setDoc(doc(db, 'config', 'app'), {
-        ...config,
-        updatedAt: serverTimestamp()
-      }, { merge: true });
+      localDb.saveConfig(config as any);
       logAction('CONFIG_UPDATED', 'app', 'config', 'تم تحديث إعدادات الطباعة والهوية');
-      toast.success('تم حفظ إعدادات الطباعة بنجاح');
+      toast.success('تم حفظ إعدادات الطباعة في المتصفح بنجاح');
     } catch (error) {
       console.error('Error saving config:', error);
       toast.error('فشل حفظ الإعدادات');

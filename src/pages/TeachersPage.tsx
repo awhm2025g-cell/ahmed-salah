@@ -4,8 +4,7 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import { collection, query, getDocs, addDoc, updateDoc, doc, serverTimestamp, deleteDoc, getDoc, writeBatch, where } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { localDb, toMillisSafe, toDateSafe } from '../lib/localDb';
 import { GlassCard, GlassButton } from '../components/ui/Glass';
 import { Plus, Search, UserSquare2, Edit2, Trash2, X, Check, ClipboardList, BarChart3, AlertTriangle, FileUp, CheckCircle2, Calendar, Star, ChevronLeft, ArrowUpRight } from 'lucide-react';
 import { STAGES, EVALUATION_CRITERIA, getGradeColor, getGradeLabel } from '../constants';
@@ -51,29 +50,20 @@ export const TeachersPage: React.FC<TeachersPageProps> = ({ onNavigate }) => {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const [teachersSnap, evalsSnap, configSnap, usersSnap] = await Promise.all([
-        getDocs(collection(db, 'teachers')),
-        getDocs(collection(db, 'evaluations')),
-        getDoc(doc(db, 'config', 'app')),
-        getDocs(collection(db, 'users'))
-      ]);
-
-      const allUsers = usersSnap.docs.map(doc => ({ uid: doc.id, ...(doc.data() as object) } as UserProfile));
+      const allUsers = localDb.getUsers();
       const evaluators = allUsers.filter(u => [UserRole.ADMIN, UserRole.SUPERVISION_DIRECTOR, UserRole.SCHOOL_DIRECTOR, UserRole.SCHOOL_VICE_PRINCIPAL, UserRole.SUPERVISOR].includes(u.role));
       setSupervisors(evaluators);
-      setTeachers(teachersSnap.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as Teacher)));
-      setEvaluations(evalsSnap.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as Evaluation)));
-      if (configSnap.exists()) {
-        const configData = configSnap.data();
-        setConfig(configData);
-        setFormData(prev => ({
-          ...prev,
-          defaultEvaluatorId: configData.defaultEvaluatorId || ''
-        }));
-      }
+      setTeachers(localDb.getTeachers());
+      setEvaluations(localDb.getEvaluations());
+      const configData = localDb.getConfig();
+      setConfig(configData);
+      setFormData(prev => ({
+        ...prev,
+        defaultEvaluatorId: configData.defaultEvaluatorId || ''
+      }));
     } catch (e) {
       console.error(e);
-      handleFirestoreError(e, OperationType.GET, 'data');
+      toast.error('حدث خطأ أثناء تحميل البيانات');
     } finally {
       setLoading(false);
     }
@@ -93,13 +83,12 @@ export const TeachersPage: React.FC<TeachersPageProps> = ({ onNavigate }) => {
     setLoading(true);
     try {
       for (const name of names) {
-        await addDoc(collection(db, 'teachers'), {
+        localDb.addTeacher({
           name,
           employeeId: '',
           stage: bulkStage,
           subject: bulkSubject,
           active: true,
-          createdAt: serverTimestamp(),
           defaultEvaluatorId: config?.defaultEvaluatorId || ''
         });
       }
@@ -111,7 +100,6 @@ export const TeachersPage: React.FC<TeachersPageProps> = ({ onNavigate }) => {
     } catch (e) {
       console.error(e);
       toast.error('حدث خطأ أثناء استيراد البيانات');
-      handleFirestoreError(e, OperationType.WRITE, 'teachers/bulk');
     } finally {
       setLoading(false);
     }
@@ -121,65 +109,51 @@ export const TeachersPage: React.FC<TeachersPageProps> = ({ onNavigate }) => {
     e.preventDefault();
     try {
       if (editingTeacher) {
-        await updateDoc(doc(db, 'teachers', editingTeacher.id), formData);
+        localDb.updateTeacher(editingTeacher.id, formData);
         logAction('TEACHER_UPDATED', editingTeacher.id, 'teacher', `تم تحديث بيانات المعلم: ${formData.name}`);
         toast.success('تم تحديث بيانات المعلم بنجاح');
       } else {
-        const docRef = await addDoc(collection(db, 'teachers'), {
+        const created = localDb.addTeacher({
           ...formData,
-          createdAt: serverTimestamp(),
-          defaultEvaluatorId: config?.defaultEvaluatorId || ''
+          defaultEvaluatorId: formData.defaultEvaluatorId || config?.defaultEvaluatorId || ''
         });
-        logAction('TEACHER_CREATED', docRef.id, 'teacher', `تم إضافة معلم جديد: ${formData.name}`);
+        logAction('TEACHER_CREATED', created.id, 'teacher', `تم إضافة معلم جديد: ${formData.name}`);
         toast.success('تم إضافة المعلم بنجاح');
       }
       setIsModalOpen(false);
       setEditingTeacher(null);
-      setFormData({ 
-        name: '', 
-        employeeId: '', 
-        stage: EducationStage.PRIMARY, 
-        subject: '', 
-        active: true, 
+      setFormData({
+        name: '',
+        employeeId: '',
+        stage: EducationStage.PRIMARY,
+        subject: '',
+        active: true,
         supervisorId: '',
         defaultEvaluatorId: config?.defaultEvaluatorId || ''
       });
       fetchTeachers();
     } catch (e) {
       console.error(e);
-      handleFirestoreError(e, OperationType.WRITE, editingTeacher ? `teachers/${editingTeacher.id}` : 'teachers');
+      toast.error('حدث خطأ أثناء حفظ بيانات المعلم');
     }
   };
 
   const handleDelete = async () => {
     if (!teacherToDelete) return;
-    
+
     setLoading(true);
     try {
       const teacherName = teacherToDelete.name;
-      const batch = writeBatch(db);
-      
-      // 1. Delete teacher doc
-      batch.delete(doc(db, 'teachers', teacherToDelete.id));
-      
-      // 2. Delete all related evaluations
-      const evalsQuery = query(collection(db, 'evaluations'), where('teacherId', '==', teacherToDelete.id));
-      const evalsSnap = await getDocs(evalsQuery);
-      evalsSnap.forEach((d) => {
-        batch.delete(d.ref);
-      });
-      
-      await batch.commit();
+      const deletedEvalsCount = localDb.deleteTeacherWithEvaluations(teacherToDelete.id);
 
-      logAction('TEACHER_DELETED', teacherToDelete.id, 'teacher', `تم حذف المعلم: ${teacherName} وكافة تقييماته (${evalsSnap.size} تقييم)`);
+      logAction('TEACHER_DELETED', teacherToDelete.id, 'teacher', `تم حذف المعلم: ${teacherName} وكافة تقييماته (${deletedEvalsCount} تقييم)`);
       toast.success('تم حذف المعلم وكافة سجلات تقييمه نهائياً');
-      
+
       await fetchTeachers();
       setTeacherToDelete(null);
     } catch (e) {
       console.error(e);
       toast.error('حدث خطأ أثناء محاولة الحذف');
-      handleFirestoreError(e, OperationType.DELETE, `teachers/${teacherToDelete.id}`);
     } finally {
       setLoading(false);
     }
@@ -313,8 +287,8 @@ export const TeachersPage: React.FC<TeachersPageProps> = ({ onNavigate }) => {
                     const teacherEvals = evaluations
                       .filter(e => e.teacherId === teacher.id && e.status === 'approved')
                       .sort((a, b) => {
-                        const timeA = (a.createdAt as any)?.seconds || 0;
-                        const timeB = (b.createdAt as any)?.seconds || 0;
+                        const timeA = toMillisSafe(a.createdAt);
+                        const timeB = toMillisSafe(b.createdAt);
                         return timeB - timeA;
                       });
                     
@@ -358,7 +332,7 @@ export const TeachersPage: React.FC<TeachersPageProps> = ({ onNavigate }) => {
                             <div>
                               <p className="text-[10px] text-white/30 font-bold">آخر تقييم</p>
                               <p className="text-xs font-bold text-white/60">
-                                {latest?.createdAt?.toDate ? latest.createdAt.toDate().toLocaleDateString('ar-SA') : 'لا يوجد'}
+                                {latest?.createdAt ? (toDateSafe(latest.createdAt)?.toLocaleDateString('ar-SA') || 'لا يوجد') : 'لا يوجد'}
                               </p>
                             </div>
                           </div>

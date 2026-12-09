@@ -4,8 +4,7 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import { collection, query, getDocs, addDoc, serverTimestamp, doc, getDoc, orderBy, where, updateDoc, deleteDoc } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { localDb, toMillisSafe, toDateSafe } from '../lib/localDb';
 import { useAuth } from '../contexts/AuthContext';
 import { GlassCard, GlassButton } from '../components/ui/Glass';
 import { EVALUATION_CRITERIA, getGradeLabel, getGradeColor, STAGES } from '../constants';
@@ -19,6 +18,8 @@ import { motion, AnimatePresence } from 'motion/react';
 import ReactMarkdown from 'react-markdown';
 import { PrintEvaluation } from '../components/reports/PrintEvaluation';
 import { LineChart, Line, ResponsiveContainer, Tooltip, YAxis, XAxis, AreaChart, Area } from 'recharts';
+import html2canvas from 'html2canvas-pro';
+import { jsPDF } from 'jspdf';
 
 interface EvaluationsPageProps {
   initialParams?: {
@@ -91,6 +92,7 @@ export const EvaluationsPage: React.FC<EvaluationsPageProps> = ({ initialParams,
   });
 
   const [config, setConfig] = useState<any>(null);
+  const [isExporting, setIsExporting] = useState(false);
   const currentCriteria = config?.criteria || EVALUATION_CRITERIA;
   const maxPossibleScore = currentCriteria.reduce((sum: number, c: any) => sum + (c.maxScore || 10), 0);
 
@@ -101,10 +103,7 @@ export const EvaluationsPage: React.FC<EvaluationsPageProps> = ({ initialParams,
 
   const fetchConfig = async () => {
     try {
-      const snap = await getDoc(doc(db, 'config', 'app'));
-      if (snap.exists()) {
-        setConfig(snap.data());
-      }
+      setConfig(localDb.getConfig());
     } catch (e) {
       console.error('Error fetching config:', e);
     }
@@ -113,15 +112,10 @@ export const EvaluationsPage: React.FC<EvaluationsPageProps> = ({ initialParams,
   const fetchData = async () => {
     setLoading(true);
     try {
-      const [teachersSnap, usersSnap] = await Promise.all([
-        getDocs(collection(db, 'teachers')),
-        getDocs(collection(db, 'users'))
-      ]);
-      
-      let allTeachers = teachersSnap.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as Teacher));
-      const allUsers = usersSnap.docs.map(doc => ({ uid: doc.id, ...(doc.data() as object) } as UserProfile));
+      let allTeachers = localDb.getTeachers();
+      const allUsers = localDb.getUsers();
       setUsers(allUsers);
-      
+
       // Filter teachers by stage if user is restricted
       if (profile?.role === UserRole.SUPERVISOR) {
         allTeachers = allTeachers.filter(t => t.supervisorId === profile.uid || t.defaultEvaluatorId === profile.uid);
@@ -130,26 +124,17 @@ export const EvaluationsPage: React.FC<EvaluationsPageProps> = ({ initialParams,
       }
       setTeachers(allTeachers);
 
-      let evalsQueryBase = collection(db, 'evaluations');
-      let q;
-      
+      let allEvals = localDb.getEvaluations().sort(
+        (a, b) => toMillisSafe(b.createdAt) - toMillisSafe(a.createdAt)
+      );
+
       if (profile?.role === UserRole.ADMIN || profile?.role === UserRole.SUPERVISION_DIRECTOR) {
-        q = query(evalsQueryBase, orderBy('createdAt', 'desc'));
+        // Admin and supervision director see all evaluations
       } else if (profile?.role === UserRole.SUPERVISOR) {
-        // Supervisors see everything initially, then we filter in memory
-        // This is simpler than complex OR queries in Firestore
-        q = query(evalsQueryBase, orderBy('createdAt', 'desc'));
-      } else {
-        // Other restricted users only see their own evaluations
-        q = query(evalsQueryBase, where('evaluatorId', '==', profile?.uid), orderBy('createdAt', 'desc'));
-      }
-
-      const evalsSnap = await getDocs(q);
-      let allEvals = evalsSnap.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as Evaluation));
-
-      if (profile?.role === UserRole.SUPERVISOR) {
         const myTeacherIds = new Set(allTeachers.map(t => t.id));
         allEvals = allEvals.filter(e => myTeacherIds.has(e.teacherId) || e.evaluatorId === profile.uid);
+      } else {
+        allEvals = allEvals.filter(e => e.evaluatorId === profile?.uid);
       }
 
       setEvaluations(allEvals);
@@ -196,18 +181,16 @@ export const EvaluationsPage: React.FC<EvaluationsPageProps> = ({ initialParams,
         notes,
         generalNotes,
         status,
-        digitallySigned: status === 'submitted',
-        updatedAt: serverTimestamp()
+        digitallySigned: status === 'submitted'
       };
 
       if (isEditing && selectedEvaluation) {
-        await updateDoc(doc(db, 'evaluations', selectedEvaluation.id), evalData);
+        localDb.updateEvaluation(selectedEvaluation.id, evalData);
         logAction('EVALUATION_UPDATED', selectedEvaluation.id, 'evaluation', `تم تعديل التقييم بنجاح وحالته الحالية: ${status}`);
         toast.success(status === 'submitted' ? 'تم تحديث التقييم واعتماده' : 'تم تحديث المسودة');
       } else {
-        evalData.createdAt = serverTimestamp();
-        const docRef = await addDoc(collection(db, 'evaluations'), evalData);
-        logAction('EVALUATION_CREATED', docRef.id, 'evaluation', `تم إنشاء تقييم جديد بنجاح وحالته: ${status}`);
+        const created = localDb.addEvaluation(evalData);
+        logAction('EVALUATION_CREATED', created.id, 'evaluation', `تم إنشاء تقييم جديد بنجاح وحالته: ${status}`);
         toast.success(status === 'submitted' ? 'تم إرسال التقييم بنجاح' : 'تم حفظ المسودة');
       }
       
@@ -217,6 +200,85 @@ export const EvaluationsPage: React.FC<EvaluationsPageProps> = ({ initialParams,
     } catch (e) {
       console.error(e);
       toast.error('حدث خطأ أثناء حفظ التقييم');
+    }
+  };
+
+  const handleDownloadPdf = async () => {
+    if (!selectedEvaluation) return;
+    setIsExporting(true);
+    const toastId = toast.loading('جاري تجهيز وتصدير التقرير كملف PDF...');
+    try {
+      const element = document.getElementById('evaluation-pdf-export-container');
+      if (!element) {
+        toast.error('تعذر العثور على قالب التقرير لتصدير PDF', { id: toastId });
+        return;
+      }
+
+      if (document.fonts?.ready) {
+        await document.fonts.ready;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+
+      const renderCanvas = async (skipExternalImages = false) => {
+        return html2canvas(element, {
+          scale: 2,
+          useCORS: !skipExternalImages,
+          allowTaint: false,
+          backgroundColor: '#ffffff',
+          logging: false,
+          ignoreElements: skipExternalImages
+            ? (el) =>
+                el.tagName === 'IMG' &&
+                /^https?:\/\//i.test((el as HTMLImageElement).src || '')
+            : undefined,
+        });
+      };
+
+      let canvas = await renderCanvas(false);
+      let imgData: string;
+      try {
+        imgData = canvas.toDataURL('image/jpeg', 0.95);
+      } catch {
+        // Fallback if an external logo blocks CORS canvas export
+        canvas = await renderCanvas(true);
+        imgData = canvas.toDataURL('image/jpeg', 0.95);
+      }
+
+      const orientation = config?.orientation === 'landscape' ? 'l' : 'p';
+      const pdf = new jsPDF({
+        orientation,
+        unit: 'mm',
+        format: 'a4',
+      });
+
+      const pdfWidth = pdf.internal.pageSize.getWidth();
+      const pdfHeight = pdf.internal.pageSize.getHeight();
+      const imgWidth = pdfWidth;
+      const imgHeight = (canvas.height * pdfWidth) / canvas.width;
+
+      let heightLeft = imgHeight;
+      let position = 0;
+
+      pdf.addImage(imgData, 'JPEG', 0, position, imgWidth, imgHeight, undefined, 'FAST');
+      heightLeft -= pdfHeight;
+
+      while (heightLeft > 0) {
+        position = heightLeft - imgHeight;
+        pdf.addPage();
+        pdf.addImage(imgData, 'JPEG', 0, position, imgWidth, imgHeight, undefined, 'FAST');
+        heightLeft -= pdfHeight;
+      }
+
+      const teacherName = teachers.find(t => t.id === selectedEvaluation.teacherId)?.name || 'تقرير_أداء';
+      const safeTitle = `${teacherName}_تقييم_أداء.pdf`.replace(/\s+/g, '_');
+
+      pdf.save(safeTitle);
+      toast.success('تم تصدير وحفظ التقرير كملف PDF بنجاح', { id: toastId });
+    } catch (error) {
+      console.error('PDF Generation Error:', error);
+      toast.error('حدث خطأ أثناء إنشاء ملف PDF', { id: toastId });
+    } finally {
+      setIsExporting(false);
     }
   };
 
@@ -230,7 +292,7 @@ export const EvaluationsPage: React.FC<EvaluationsPageProps> = ({ initialParams,
       const history = evaluations.filter(e => e.teacherId === teacher.id && e.id !== evalItem.id && e.status === 'submitted');
       
       const analysis = await analyzeTeacherPerformance(teacher, evalItem, history, currentCriteria);
-      await updateDoc(doc(db, 'evaluations', evalItem.id), { aiAnalysis: analysis });
+      localDb.updateEvaluation(evalItem.id, { aiAnalysis: analysis });
       logAction('EVALUATION_AI_ANALYSIS', evalItem.id, 'evaluation', 'تم توليد تحليل الذكاء الاصطناعي للتقييم');
       toast.success('تم إنجاز التحليل الذكي بنجاح');
       setSelectedEvaluation({ ...evalItem, aiAnalysis: analysis });
@@ -247,17 +309,14 @@ export const EvaluationsPage: React.FC<EvaluationsPageProps> = ({ initialParams,
 
   const handleApproveEvaluation = async (evalId: string) => {
     try {
-      await updateDoc(doc(db, 'evaluations', evalId), { 
-        status: 'approved',
-        updatedAt: serverTimestamp()
-      });
+      const updated = localDb.updateEvaluation(evalId, { status: 'approved' });
       logAction('EVALUATION_APPROVED', evalId, 'evaluation', 'تم اعتماد التقييم نهائياً');
       toast.success('تم الاعتماد النهائي للتقييم');
       
       if (selectedEvaluation?.id === evalId) {
-        setSelectedEvaluation({ ...selectedEvaluation, status: 'approved' });
+        setSelectedEvaluation(updated || { ...selectedEvaluation, status: 'approved' });
       }
-      setEvaluations(prev => prev.map(e => e.id === evalId ? { ...e, status: 'approved' } : e));
+      setEvaluations(prev => prev.map(e => e.id === evalId ? (updated || { ...e, status: 'approved' }) : e));
     } catch (e) {
       console.error(e);
       toast.error('حدث خطأ أثناء الاعتماد');
@@ -266,17 +325,14 @@ export const EvaluationsPage: React.FC<EvaluationsPageProps> = ({ initialParams,
 
   const handleRecallEvaluation = async (evalId: string) => {
     try {
-      await updateDoc(doc(db, 'evaluations', evalId), { 
-        status: 'draft',
-        updatedAt: serverTimestamp()
-      });
+      const updated = localDb.updateEvaluation(evalId, { status: 'draft' });
       logAction('EVALUATION_RECALLED', evalId, 'evaluation', 'تم سحب التقييم وإعادته للمسودة');
       toast.success('تم سحب التقييم وإعادته للمسودة');
       
       if (selectedEvaluation?.id === evalId) {
-        setSelectedEvaluation({ ...selectedEvaluation, status: 'draft' });
+        setSelectedEvaluation(updated || { ...selectedEvaluation, status: 'draft' });
       }
-      setEvaluations(prev => prev.map(e => e.id === evalId ? { ...e, status: 'draft' } : e));
+      setEvaluations(prev => prev.map(e => e.id === evalId ? (updated || { ...e, status: 'draft' }) : e));
     } catch (e) {
       console.error(e);
       toast.error('حدث خطأ أثناء سحب التقييم');
@@ -306,7 +362,7 @@ export const EvaluationsPage: React.FC<EvaluationsPageProps> = ({ initialParams,
 
     setDeletingId(evalId);
     try {
-      await deleteDoc(doc(db, 'evaluations', evalId));
+      localDb.deleteEvaluation(evalId);
       logAction('EVALUATION_DELETED', evalId, 'evaluation', `تم حذف تقييم المعلم: ${teacherName}`);
       toast.success('تم حذف التقييم بنجاح');
       
@@ -506,8 +562,8 @@ export const EvaluationsPage: React.FC<EvaluationsPageProps> = ({ initialParams,
                   let matchesStale = true;
                   if (staleOnlyFilter) {
                     const fourteenDaysAgo = Date.now() - (14 * 24 * 60 * 60 * 1000);
-                    const createdAt = ev.createdAt?.toMillis ? ev.createdAt.toMillis() : new Date(ev.createdAt).getTime();
-                    matchesStale = (ev.status === 'draft' || ev.status === 'submitted') && createdAt < fourteenDaysAgo;
+                    const createdAt = toMillisSafe(ev.createdAt);
+                    matchesStale = (ev.status === 'draft' || ev.status === 'submitted') && createdAt > 0 && createdAt < fourteenDaysAgo;
                   }
 
                   return matchesSearch && matchesStatus && matchesStale;
@@ -581,7 +637,7 @@ export const EvaluationsPage: React.FC<EvaluationsPageProps> = ({ initialParams,
                               <div className="flex items-center gap-1.5 text-white/30">
                                 <Calendar size={12} />
                                 <span className="text-[10px] font-sans">
-                                  {ev.createdAt ? (ev.createdAt.toDate ? ev.createdAt.toDate().toLocaleDateString('ar-SA') : new Date(ev.createdAt).toLocaleDateString('ar-SA')) : '---'}
+                                  {toDateSafe(ev.createdAt)?.toLocaleDateString('ar-SA') || '---'}
                                 </span>
                               </div>
                             </div>
@@ -887,11 +943,7 @@ export const EvaluationsPage: React.FC<EvaluationsPageProps> = ({ initialParams,
               {(() => {
                 const teacherEvals = evaluations
                   .filter(e => e.teacherId === selectedTeacher.id)
-                  .sort((a, b) => {
-                    const timeA = a.createdAt?.toMillis() || 0;
-                    const timeB = b.createdAt?.toMillis() || 0;
-                    return timeB - timeA;
-                  });
+                  .sort((a, b) => toMillisSafe(b.createdAt) - toMillisSafe(a.createdAt));
                 
                 const approvedEvals = teacherEvals.filter(e => e.status === 'approved' || e.status === 'submitted');
                 const avgRaw = approvedEvals.length > 0
@@ -900,7 +952,7 @@ export const EvaluationsPage: React.FC<EvaluationsPageProps> = ({ initialParams,
                 const normalizedAvg = (avgRaw / maxPossibleScore) * 100;
                 
                 const lastEvalDate = teacherEvals.length > 0 && teacherEvals[0].createdAt
-                  ? teacherEvals[0].createdAt.toDate().toLocaleDateString('ar-SA')
+                  ? (toDateSafe(teacherEvals[0].createdAt)?.toLocaleDateString('ar-SA') || 'لا يوجد')
                   : 'لا يوجد';
 
                 return (
@@ -978,7 +1030,7 @@ export const EvaluationsPage: React.FC<EvaluationsPageProps> = ({ initialParams,
                                     </span>
                                   </div>
                                   <p className="text-[10px] text-white/40 mt-1">
-                                    المقيم: {ev.evaluatorName} • {ev.createdAt?.toDate().toLocaleDateString('ar-SA')}
+                                    المقيم: {ev.evaluatorName} • {toDateSafe(ev.createdAt)?.toLocaleDateString('ar-SA') || '---'}
                                   </p>
                                 </div>
                               </div>
@@ -1096,7 +1148,19 @@ export const EvaluationsPage: React.FC<EvaluationsPageProps> = ({ initialParams,
                        className="flex-1 md:flex-none flex items-center justify-center gap-2 bg-rose-600 hover:bg-rose-500 text-white text-xs md:text-sm py-2 px-6 shadow-lg shadow-rose-900/20 active:scale-95 cursor-pointer pointer-events-auto"
                      >
                        <Printer size={16} />
-                       طباعة التقرير (PDF)
+                       طباعة ورقية
+                     </GlassButton>
+                     <GlassButton
+                       onClick={handleDownloadPdf}
+                       disabled={isExporting}
+                       className="flex-1 md:flex-none flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs md:text-sm py-2 px-5 shadow-lg shadow-emerald-900/20 active:scale-95 cursor-pointer pointer-events-auto font-semibold disabled:opacity-60"
+                     >
+                       {isExporting ? (
+                         <Loader2 size={16} className="animate-spin" />
+                       ) : (
+                         <Download size={16} />
+                       )}
+                       {isExporting ? 'جاري تصدير PDF...' : 'تصدير PDF مباشر'}
                      </GlassButton>
                    </>
                  )}
@@ -1182,11 +1246,7 @@ export const EvaluationsPage: React.FC<EvaluationsPageProps> = ({ initialParams,
                      {(() => {
                        const history = evaluations
                          .filter(e => e.teacherId === selectedEvaluation.teacherId && (e.status === 'approved' || e.status === 'submitted'))
-                         .sort((a, b) => {
-                           const timeA = a.createdAt?.toMillis ? a.createdAt.toMillis() : new Date(a.createdAt || 0).getTime();
-                           const timeB = b.createdAt?.toMillis ? b.createdAt.toMillis() : new Date(b.createdAt || 0).getTime();
-                           return timeA - timeB;
-                         });
+                         .sort((a, b) => toMillisSafe(a.createdAt) - toMillisSafe(b.createdAt));
 
                        if (history.length >= 2) {
                          const chartData = history.map(e => ({
@@ -1304,6 +1364,28 @@ export const EvaluationsPage: React.FC<EvaluationsPageProps> = ({ initialParams,
               </motion.div>
             )}
           </AnimatePresence>
+
+      {/* Offscreen container for direct PDF export */}
+      <div
+        id="evaluation-pdf-export-container"
+        aria-hidden="true"
+        className="fixed pointer-events-none select-none bg-white text-black print:hidden"
+        style={{
+          left: '-10000px',
+          top: '0px',
+          width: config?.orientation === 'landscape' ? '297mm' : '210mm',
+          zIndex: -1,
+        }}
+      >
+        {selectedEvaluation && (
+          <PrintEvaluation
+            evaluation={selectedEvaluation}
+            teacher={teachers.find(t => t.id === selectedEvaluation.teacherId)}
+            config={config}
+            isForPdf={true}
+          />
+        )}
+      </div>
 
       <div className="hidden print:block">
         {selectedEvaluation && (

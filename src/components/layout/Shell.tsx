@@ -15,10 +15,10 @@ import {
   Menu,
   X,
   GraduationCap,
-  Printer
+  Printer,
+  HardDrive
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
-import { auth } from '../../lib/firebase';
 import { cn } from '../../lib/utils';
 import { motion, AnimatePresence } from 'motion/react';
 import { UserRole } from '../../types';
@@ -174,14 +174,13 @@ export const Shell: React.FC<ShellProps> = ({ children, activeSection, onSection
                   )}
                 </div>
               </div>
-              <div className="border-t border-white/10 pt-4 px-2">
-                <button
-                  onClick={() => auth.signOut()}
-                  className="flex w-full items-center gap-3 rounded-xl px-4 py-3 text-red-400 transition-all hover:bg-red-500/10"
-                >
-                  <LogOut size={20} />
-                  {(isSidebarOpen || window.innerWidth < 768) && <span className="text-sm font-medium">خروج من النظام</span>}
-                </button>
+              <div className="border-t border-white/10 pt-3 px-2">
+                <div className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-emerald-400 bg-emerald-500/10 border border-emerald-500/20">
+                  <HardDrive size={18} className="shrink-0" />
+                  {(isSidebarOpen || window.innerWidth < 768) && (
+                    <span className="text-xs font-medium truncate">الحفظ التلقائي في المتصفح</span>
+                  )}
+                </div>
               </div>
             </div>
           </motion.aside>

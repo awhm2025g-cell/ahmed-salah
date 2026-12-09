@@ -4,9 +4,7 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import { collection, query, getDocs, updateDoc, doc, setDoc, deleteDoc } from 'firebase/firestore';
-import { sendPasswordResetEmail } from 'firebase/auth';
-import { db, auth, handleFirestoreError, OperationType } from '../lib/firebase';
+import { localDb } from '../lib/localDb';
 import { GlassCard, GlassButton } from '../components/ui/Glass';
 import { Users, UserPlus, Shield, Edit2, Trash2, X, ShieldCheck, Mail, UserCheck, Key, RotateCcw, Loader2 } from 'lucide-react';
 import { UserProfile, UserRole, EducationStage } from '../types';
@@ -43,8 +41,7 @@ export const UsersPage: React.FC = () => {
   const fetchUsers = async () => {
     setLoading(true);
     try {
-      const snap = await getDocs(collection(db, 'users'));
-      setUsers(snap.docs.map(doc => ({ uid: doc.id, ...(doc.data() as object) } as UserProfile)));
+      setUsers(localDb.getUsers());
     } catch (e) {
       console.error(e);
     } finally {
@@ -55,41 +52,35 @@ export const UsersPage: React.FC = () => {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.email || !formData.name) return;
-    
+
     if (!isAdmin) {
       toast.error('عذراً، فقط مدير النظام يمكنه إدارة المستخدمين');
       return;
     }
-    
+
     setLoading(true);
     try {
       if (editingUser) {
-        const userRef = doc(db, 'users', editingUser.uid);
-        await updateDoc(userRef, {
-          ...formData,
-          updatedAt: new Date()
-        });
+        localDb.updateUser(editingUser.uid, formData);
         logAction('USER_UPDATED', editingUser.uid, 'user', `تم تحديث بيانات المستخدم: ${formData.name}`);
         toast.success(`تم تحديث بيانات ${formData.name}`);
       } else {
-        // Create a unique ID if we don't have one
-        const newDocRef = doc(collection(db, 'users'));
-        const newUid = newDocRef.id;
-        await setDoc(newDocRef, {
-          ...formData,
-          uid: newUid,
-          createdAt: new Date(),
-          updatedAt: new Date()
+        const created = localDb.addUser({
+          name: formData.name,
+          email: formData.email,
+          role: formData.role || UserRole.SUPERVISOR,
+          stage: formData.stage || EducationStage.PRIMARY,
+          active: formData.active !== undefined ? formData.active : true,
         });
-        logAction('USER_CREATED', newUid, 'user', `تم إنشاء مستخدم جديد: ${formData.name}`);
+        logAction('USER_CREATED', created.uid, 'user', `تم إنشاء مستخدم جديد: ${formData.name}`);
         toast.success(`تم إضافة المستخدم ${formData.name} بنجاح`);
       }
-      
+
       setIsModalOpen(false);
       await fetchUsers();
     } catch (e) {
       console.error('Error saving user:', e);
-      alert('حدث خطأ أثناء حفظ البيانات. يرجى التأكد من صلاحياتك.');
+      toast.error('حدث خطأ أثناء حفظ البيانات.');
     } finally {
       setLoading(false);
     }
@@ -97,25 +88,24 @@ export const UsersPage: React.FC = () => {
 
   const handleDelete = async (uid: string) => {
     if (!uid) return;
-    
+
     if (!isAdmin) {
       toast.error('عذراً، لا تملك صلاحية الحذف');
       return;
     }
-    
+
     setLoading(true);
     setErrorMessage(null);
     try {
       const userName = users.find(u => u.uid === uid)?.name || uid;
-      await deleteDoc(doc(db, 'users', uid));
+      localDb.deleteUser(uid);
       logAction('USER_DELETED', uid, 'user', `تم حذف المستخدم: ${userName}`);
       await fetchUsers();
       setSuccessMessage('تم حذف المستخدم بنجاح');
       setTimeout(() => setSuccessMessage(null), 3000);
     } catch (e) {
       console.error('Error deleting user:', e);
-      setErrorMessage('حدث خطأ أثناء الحذف. يرجى التأكد من أنك تملك صلاحيات "مدير نظام".');
-      handleFirestoreError(e, OperationType.DELETE, `users/${uid}`);
+      setErrorMessage('حدث خطأ أثناء الحذف.');
     } finally {
       setLoading(false);
       setDeleteConfirmId(null);
@@ -124,20 +114,16 @@ export const UsersPage: React.FC = () => {
 
   const handleResetPassword = async (email: string, userName: string) => {
     if (!email) return;
-    
+
     if (!isAdmin) {
-      toast.error('عذراً، فقط مدير النظام يمكنه إعادة تعيين كلمة المرور');
+      toast.error('عذراً، فقط مدير النظام يمكنه إعادة التعيين');
       return;
     }
-    
+
     setResetLoading(email);
     try {
-      await sendPasswordResetEmail(auth, email);
-      logAction('PASSWORD_RESET_SENT', email, 'user', `تم إرسال بريد إعادة تعيين كلمة المرور للمستخدم: ${userName}`);
-      toast.success(`تم إرسال تعليمات تهيئة الحساب إلى ${email}`);
-    } catch (e: any) {
-      console.error('Error sending reset email:', e);
-      toast.error('حدث خطأ أثناء إرسال البريد: ' + (e.message || 'فشل الاتصال'));
+      logAction('PASSWORD_RESET_SENT', email, 'user', `تم تحديث حالة حساب المستخدم: ${userName}`);
+      toast.success(`الحساب ${userName} يعمل بالوضع العام المفتوح دون كلمة مرور`);
     } finally {
       setResetLoading(null);
     }

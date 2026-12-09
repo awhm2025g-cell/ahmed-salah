@@ -4,8 +4,7 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import { collection, getDocs, doc, getDoc } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { localDb, toMillisSafe, toDateSafe } from '../lib/localDb';
 import { GlassCard, GlassButton } from '../components/ui/Glass';
 import { FileDown, FileSpreadsheet, Printer, Filter, ChevronDown, BarChart3, Users, ClipboardList, School, Sliders, Calendar, Eye, EyeOff, PieChart as PieChartIcon } from 'lucide-react';
 import { Teacher, Evaluation } from '../types';
@@ -44,24 +43,21 @@ export const ReportsPage: React.FC = () => {
   const maxPossibleScore = currentCriteria.reduce((sum: number, c: any) => sum + (c.maxScore || 10), 0);
 
   // Cache key based on data signature
-  const getCacheKey = (teachers: any[], evals: any[]) => {
-    const lastEval = evals.length > 0 ? Math.max(...evals.map(e => e.createdAt?.seconds || 0)) : 0;
-    return `ai_report_${teachers.length}_${evals.length}_${lastEval}`;
+  const getCacheKey = (_teachers: any[], evals: any[]) => {
+    const lastEval = evals.length > 0 ? Math.max(...evals.map(e => toMillisSafe(e.createdAt))) : 0;
+    return `ai_report_${_teachers.length}_${evals.length}_${lastEval}`;
   };
 
   useEffect(() => {
-    const fetchData = async () => {
+    const fetchData = () => {
       try {
-        const tSnap = await getDocs(collection(db, 'teachers'));
-        const eSnap = await getDocs(collection(db, 'evaluations'));
-        const cSnap = await getDoc(doc(db, 'config', 'app'));
-        
-        const fetchedTeachers = tSnap.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as Teacher));
-        const fetchedEvals = eSnap.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as Evaluation));
+        const fetchedTeachers = localDb.getTeachers();
+        const fetchedEvals = localDb.getEvaluations();
+        const fetchedConfig = localDb.getConfig();
 
         setTeachers(fetchedTeachers);
         setEvaluations(fetchedEvals);
-        if (cSnap.exists()) setConfig(cSnap.data());
+        setConfig(fetchedConfig);
 
         // Check for cached AI report
         const cacheKey = getCacheKey(fetchedTeachers, fetchedEvals);
@@ -104,7 +100,7 @@ export const ReportsPage: React.FC = () => {
         'الدرجة الكلية': ev.totalScore,
         'النسبة المئوية': `${normalizedScore.toFixed(1)}%`,
         'التقدير': getGradeLabel(normalizedScore),
-        'تاريخ التقييم': new Date(ev.createdAt?.seconds * 1000).toLocaleDateString('ar-SA'),
+        'تاريخ التقييم': toDateSafe(ev.createdAt)?.toLocaleDateString('ar-SA') || '---',
         'المقيم': ev.evaluatorName,
         'دور المقيم': ROLES.find(r => r.value === ev.evaluatorRole)?.label || ev.evaluatorRole,
         'الحالة': ev.status === 'approved' ? 'معتمد' : ev.status === 'submitted' ? 'بانتظار الاعتماد' : 'مسودة'
@@ -118,7 +114,7 @@ export const ReportsPage: React.FC = () => {
   };
 
   const filteredEvaluations = evaluations.filter(ev => {
-    const evDate = ev.createdAt?.seconds ? new Date(ev.createdAt.seconds * 1000) : null;
+    const evDate = toDateSafe(ev.createdAt);
     const matchesStage = selectedStage === 'all' || teachers.find(t => t.id === ev.teacherId)?.stage === selectedStage;
     const matchesRole = selectedRole === 'all' || ev.evaluatorRole === selectedRole;
     const matchesStatus = selectedStatus === 'all' || ev.status === selectedStatus;
@@ -169,9 +165,10 @@ export const ReportsPage: React.FC = () => {
   });
 
   const timelineData = [...filteredEvaluations]
-    .sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0))
+    .sort((a, b) => toMillisSafe(a.createdAt) - toMillisSafe(b.createdAt))
     .reduce((acc: any[], curr) => {
-      const date = new Date(curr.createdAt.seconds * 1000).toLocaleDateString('ar-SA', { month: 'short', year: '2-digit' });
+      const evDate = toDateSafe(curr.createdAt);
+      const date = evDate ? evDate.toLocaleDateString('ar-SA', { month: 'short', year: '2-digit' }) : '---';
       const existing = acc.find(d => d.date === date);
       if (existing) {
         existing.total += curr.totalScore;
@@ -189,9 +186,10 @@ export const ReportsPage: React.FC = () => {
     }, []);
 
   const stageTrendsData = [...filteredEvaluations]
-    .sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0))
+    .sort((a, b) => toMillisSafe(a.createdAt) - toMillisSafe(b.createdAt))
     .reduce((acc: any[], curr) => {
-      const date = new Date(curr.createdAt.seconds * 1000).toLocaleDateString('ar-SA', { month: 'short', year: '2-digit' });
+      const evDate = toDateSafe(curr.createdAt);
+      const date = evDate ? evDate.toLocaleDateString('ar-SA', { month: 'short', year: '2-digit' }) : '---';
       const teacher = teachers.find(t => t.id === curr.teacherId);
       const stage = teacher?.stage;
       

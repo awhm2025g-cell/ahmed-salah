@@ -7,7 +7,7 @@ import dotenv from "dotenv";
 dotenv.config();
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json());
 
@@ -24,6 +24,11 @@ const ai = new GoogleGenAI({
 // API Routes
 app.post("/api/ai/analyze-teacher", async (req, res) => {
   try {
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(503).json({
+        error: "خدمة التحليل الذكي تتطلب إعداد مفتاح GEMINI_API_KEY في إعدادات التطبيق، بينما تعمل بقية المزايا مجاناً."
+      });
+    }
     const { teacher, evaluation, history, criteria } = req.body;
 
     const scoresDetails = criteria.map((c: any) => {
@@ -47,7 +52,10 @@ ${scoresDetails}
 ${Object.values(evaluation.notes).filter(n => n).join('\n')}
 
 ${history.length > 0 ? `تاريخ التقييمات السابقة:
-${history.map((h: any) => `تاريخ: ${new Date(h.createdAt?.seconds * 1000 || Date.now()).toLocaleDateString()}, الدرجة: ${h.totalScore}`).join('\n')}` : ''}
+${history.map((h: any) => {
+  const ms = typeof h.createdAt?.seconds === 'number' ? h.createdAt.seconds * 1000 : Date.parse(h.createdAt || '') || Date.now();
+  return `تاريخ: ${new Date(ms).toLocaleDateString('ar-SA')}, الدرجة: ${h.totalScore}`;
+}).join('\n')}` : ''}
 
 المطلوب تقديم تحليل شامل يتضمن:
 1. استخراج نقاط القوة البارزة.
@@ -60,7 +68,7 @@ ${history.map((h: any) => `تاريخ: ${new Date(h.createdAt?.seconds * 1000 ||
 `;
 
     const response = await ai.models.generateContent({
-      model: "gemini-3-flash-preview",
+      model: "gemini-4-hydrogen",
       contents: [{ parts: [{ text: prompt }] }],
     });
 
@@ -78,6 +86,11 @@ ${history.map((h: any) => `تاريخ: ${new Date(h.createdAt?.seconds * 1000 ||
 
 app.post("/api/ai/analyze-overall", async (req, res) => {
   try {
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(503).json({
+        error: "خدمة التحليل الذكي تتطلب إعداد مفتاح GEMINI_API_KEY في إعدادات التطبيق، بينما تعمل بقية المزايا مجاناً."
+      });
+    }
     const { teachers, evaluations, prompt: customPrompt } = req.body;
 
     const totalEvals = evaluations.length;
@@ -135,7 +148,7 @@ ${stageSummary}
 `;
 
     const response = await ai.models.generateContent({
-      model: "gemini-3-flash-preview",
+      model: "gemini-4-hydrogen",
       contents: [{ parts: [{ text: finalPrompt }] }],
     });
 

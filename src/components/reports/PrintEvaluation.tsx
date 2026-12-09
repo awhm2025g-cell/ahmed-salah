@@ -7,14 +7,29 @@ import React from 'react';
 import ReactMarkdown from 'react-markdown';
 import { Evaluation, Teacher } from '../../types';
 import { STAGES, getGradeLabel, EVALUATION_CRITERIA } from '../../constants';
+import { cn } from '../../lib/utils';
 
 interface PrintEvaluationProps {
   evaluation: Evaluation;
   teacher: Teacher | undefined;
   config: any;
+  isForPdf?: boolean;
 }
 
-export const PrintEvaluation: React.FC<PrintEvaluationProps> = ({ evaluation, teacher, config }) => {
+const hexWithAlpha = (color: string | undefined, fallback: string, alphaHex: string) => {
+  const base = (color || fallback).trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(base)) {
+    return `${base}${alphaHex}`;
+  }
+  return base;
+};
+
+export const PrintEvaluation: React.FC<PrintEvaluationProps> = ({
+  evaluation,
+  teacher,
+  config,
+  isForPdf = false,
+}) => {
   const criteria = config?.criteria || EVALUATION_CRITERIA;
   const maxPossibleScore = criteria.reduce((sum: number, c: any) => sum + (c.maxScore || 10), 0);
   
@@ -29,15 +44,26 @@ export const PrintEvaluation: React.FC<PrintEvaluationProps> = ({ evaluation, te
   };
 
   const percentage = maxPossibleScore > 0 ? (evaluation.totalScore / maxPossibleScore) * 100 : 0;
+  const logoSrc = config?.logoUrl || '';
+  const isExternalLogo = /^https?:\/\//i.test(logoSrc);
 
   return (
     <div 
-      className="hidden print:block bg-white p-0 m-0 font-sans w-full" 
+      className={cn(
+        isForPdf ? "block bg-white m-0 font-sans w-full box-border" : "hidden print:block bg-white p-0 m-0 font-sans w-full"
+      )}
       dir="rtl"
       style={{ 
         fontSize: `${config?.reportFontSize || 10}px`,
-        color: config?.textColor || '#000000',
-        lineHeight: config?.reportLineHeight || 1.5
+        color: config?.textColor || '#1e293b',
+        lineHeight: config?.reportLineHeight || 1.5,
+        ...(isForPdf ? {
+          paddingTop: `${config?.marginTop ?? 15}mm`,
+          paddingBottom: `${config?.marginBottom ?? 15}mm`,
+          paddingLeft: `${config?.marginLeft ?? 10}mm`,
+          paddingRight: `${config?.marginRight ?? 10}mm`,
+          backgroundColor: '#ffffff',
+        } : {})
       }}
     >
       {/* Header Section */}
@@ -60,11 +86,16 @@ export const PrintEvaluation: React.FC<PrintEvaluationProps> = ({ evaluation, te
           className="flex-1 flex flex-col items-center px-1"
           style={{ textAlign: (config?.headerCenterAlign || 'center') as any }}
         >
-          {config?.logoUrl ? (
-            <img src={config.logoUrl} alt="School Logo" className="h-12 w-12 object-contain mb-1" />
+          {logoSrc ? (
+            <img
+              src={logoSrc}
+              alt="School Logo"
+              crossOrigin={isExternalLogo ? 'anonymous' : undefined}
+              className="h-12 w-12 object-contain mb-1"
+            />
           ) : (
-            <div className="h-12 w-12 bg-gray-100 rounded flex items-center justify-center mb-1">
-              <span className="text-[8px] text-gray-400">شعار المدرسة</span>
+            <div className="h-12 w-12 bg-[#f3f4f6] rounded flex items-center justify-center mb-1">
+              <span className="text-[8px] text-[#9ca3af]">شعار المدرسة</span>
             </div>
           )}
           <h1 className="font-bold underline underline-offset-4 mb-0.5 whitespace-pre-line" style={{ fontSize: `${(config?.reportFontSize || 10) + 2}px`, color: config?.primaryColor || '#000000' }}>
@@ -90,7 +121,7 @@ export const PrintEvaluation: React.FC<PrintEvaluationProps> = ({ evaluation, te
         className="grid grid-cols-2 gap-x-6 gap-y-1.5 border p-2 rounded-lg mb-4"
         style={{ 
           borderColor: config?.borderColor || config?.primaryColor || '#000000',
-          backgroundColor: `${config?.primaryColor || '#000000'}05`, // 5% opacity
+          backgroundColor: hexWithAlpha(config?.primaryColor, '#000000', '0d'),
           color: config?.textColor || '#000000'
         }}
       >
@@ -143,7 +174,7 @@ export const PrintEvaluation: React.FC<PrintEvaluationProps> = ({ evaluation, te
               </td>
             </tr>
           ))}
-          <tr className="font-bold border-t-2" style={{ backgroundColor: `${config?.primaryColor || '#000000'}10`, borderColor: config?.borderColor || '#000000' }}>
+          <tr className="font-bold border-t-2" style={{ backgroundColor: hexWithAlpha(config?.primaryColor, '#000000', '14'), borderColor: config?.borderColor || '#000000' }}>
             <td colSpan={2} className="border text-left" style={{ padding: `${(config?.tablePadding || 4) * 1.5}px`, borderColor: config?.borderColor || '#000000' }}>النتيجة النهائية والتقدير العام</td>
             <td className="border text-center font-black" style={{ padding: `${(config?.tablePadding || 4) * 1.5}px`, borderColor: config?.borderColor || '#000000' }}>{evaluation.totalScore}</td>
             <td className="border text-center" style={{ padding: `${(config?.tablePadding || 4) * 1.5}px`, borderColor: config?.borderColor || '#000000' }}>{maxPossibleScore}</td>
@@ -159,8 +190,8 @@ export const PrintEvaluation: React.FC<PrintEvaluationProps> = ({ evaluation, te
         <div 
           className="border p-3 rounded-lg mb-4 page-break-inside-avoid"
           style={{ 
-            borderColor: `${config?.secondaryColor || '#3b82f6'}30`,
-            backgroundColor: `${config?.secondaryColor || '#3b82f6'}05`,
+            borderColor: hexWithAlpha(config?.secondaryColor, '#3b82f6', '4d'),
+            backgroundColor: hexWithAlpha(config?.secondaryColor, '#3b82f6', '0d'),
             color: config?.textColor || '#000000'
           }}
         >
@@ -168,7 +199,7 @@ export const PrintEvaluation: React.FC<PrintEvaluationProps> = ({ evaluation, te
             className="font-bold mb-1 border-b pb-1" 
             style={{ 
               fontSize: `${(config?.reportFontSize || 10)}px`,
-              borderColor: `${config?.secondaryColor || '#3b82f6'}50`,
+              borderColor: hexWithAlpha(config?.secondaryColor, '#3b82f6', '80'),
               color: config?.secondaryColor || '#3b82f6'
             }}
           >
@@ -190,7 +221,7 @@ export const PrintEvaluation: React.FC<PrintEvaluationProps> = ({ evaluation, te
             className="font-bold mb-1 border-b pb-1" 
             style={{ 
               fontSize: `${(config?.reportFontSize || 10)}px`,
-              borderColor: `${config?.borderColor || config?.primaryColor || '#000000'}20`
+              borderColor: hexWithAlpha(config?.borderColor || config?.primaryColor, '#000000', '33')
             }}
           >ملاحظات ختامية وتوصيات عامة:</h3>
           <p className="leading-relaxed whitespace-pre-wrap italic opacity-80" style={{ fontSize: `${(config?.reportFontSize || 10) - 1}px` }}>{evaluation.generalNotes}</p>
@@ -215,37 +246,43 @@ export const PrintEvaluation: React.FC<PrintEvaluationProps> = ({ evaluation, te
 
       {/* Footer Text */}
       <div 
-        className="fixed bottom-6 left-0 right-0 border-t pt-2 print:block hidden px-[10mm]" 
+        className={cn(
+          isForPdf
+            ? "relative mt-10 border-t pt-2 block"
+            : "fixed bottom-6 left-0 right-0 border-t pt-2 print:block hidden px-[10mm]"
+        )}
         style={{ 
           fontSize: `${config?.footerFontSize || (config?.reportFontSize || 10) - 2}px`,
           textAlign: (config?.footerAlignment || 'center') as any,
           color: config?.textColor || '#9ca3af',
-          opacity: 0.6,
-          borderColor: config?.borderColor || '#f3f4f6'
+          opacity: 0.65,
+          borderColor: config?.borderColor || '#e2e8f0'
         }}
       >
         {config?.footerText || 'تم استخراج هذا التقرير آلياً من نظام الأوائل لتقييم الأداء'}
       </div>
 
-      <style dangerouslySetInnerHTML={{ __html: `
-        @media print {
-          @page {
-            size: A4 ${config?.orientation || 'portrait'};
-            margin-top: ${config?.marginTop || 10}mm;
-            margin-bottom: ${config?.marginBottom || 10}mm;
-            margin-left: ${config?.marginLeft || 10}mm;
-            margin-right: ${config?.marginRight || 10}mm;
+      {!isForPdf && (
+        <style dangerouslySetInnerHTML={{ __html: `
+          @media print {
+            @page {
+              size: A4 ${config?.orientation || 'portrait'};
+              margin-top: ${config?.marginTop || 10}mm;
+              margin-bottom: ${config?.marginBottom || 10}mm;
+              margin-left: ${config?.marginLeft || 10}mm;
+              margin-right: ${config?.marginRight || 10}mm;
+            }
+            body {
+              -webkit-print-color-adjust: exact !important;
+              print-color-adjust: exact !important;
+            }
+            .print-scale {
+              transform: scale(1);
+              transform-origin: top center;
+            }
           }
-          body {
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
-          }
-          .print-scale {
-            transform: scale(1);
-            transform-origin: top center;
-          }
-        }
-      `}} />
+        `}} />
+      )}
     </div>
   );
 };

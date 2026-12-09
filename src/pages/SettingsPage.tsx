@@ -4,19 +4,16 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { localDb } from '../lib/localDb';
 import { GlassCard, GlassButton } from '../components/ui/Glass';
-import { School, Sliders, Palette, ShieldAlert, Save, RotateCcw, Plus, Trash2, GripVertical, Calendar, Archive, CheckCircle, UserCheck, ChevronUp, ChevronDown, Loader2, GripHorizontal, BrainCircuit } from 'lucide-react';
+import { School, Sliders, Palette, ShieldAlert, Save, RotateCcw, Plus, Trash2, GripVertical, Calendar, Archive, CheckCircle, UserCheck, Loader2, GripHorizontal, BrainCircuit, Download, Upload } from 'lucide-react';
 import { SEMESTERS, EVALUATION_CRITERIA } from '../constants';
-import { AppConfig, Criterion, AcademicYear, UserProfile } from '../types';
+import { AppConfig, Criterion, AcademicYear, UserProfile, UserRole } from '../types';
 import { cn } from '../lib/utils';
 import { useAuth } from '../contexts/AuthContext';
-import { UserRole } from '../types';
-import { collection, query, getDocs, serverTimestamp } from 'firebase/firestore';
 import { toast } from 'react-hot-toast';
 import { logAction } from '../lib/audit';
-import { motion, Reorder } from 'motion/react';
+import { Reorder } from 'motion/react';
 
 export const SettingsPage: React.FC = () => {
   const { profile } = useAuth();
@@ -37,18 +34,10 @@ export const SettingsPage: React.FC = () => {
   const [users, setUsers] = useState<UserProfile[]>([]);
 
   useEffect(() => {
-    const fetchData = async () => {
+    const fetchData = () => {
       try {
-        const [configSnap, usersSnap] = await Promise.all([
-          getDoc(doc(db, 'config', 'app')),
-          getDocs(collection(db, 'users'))
-        ]);
-
-        if (configSnap.exists()) {
-          setConfig(configSnap.data() as AppConfig);
-        }
-
-        setUsers(usersSnap.docs.map(doc => ({ uid: doc.id, ...doc.data() } as UserProfile)));
+        setConfig(localDb.getConfig());
+        setUsers(localDb.getUsers());
       } catch (error) {
         console.error("Error fetching settings data:", error);
       } finally {
@@ -61,12 +50,10 @@ export const SettingsPage: React.FC = () => {
   const handleSave = async () => {
     setSaving(true);
     try {
-      await setDoc(doc(db, 'config', 'app'), {
-        ...config,
-        updatedAt: serverTimestamp()
-      }, { merge: true });
+      const saved = localDb.saveConfig(config);
+      setConfig(saved);
       logAction('CONFIG_UPDATED', 'app', 'config', 'تم تحديث إعدادات النظام والمعايير');
-      toast.success('تم حفظ الإعدادات بنجاح');
+      toast.success('تم حفظ الإعدادات في المتصفح بنجاح');
     } catch (e: any) {
       console.error(e);
       toast.error('حدث خطأ أثناء حفظ الإعدادات: ' + (e.message || 'خطأ غير معروف'));
@@ -82,36 +69,24 @@ export const SettingsPage: React.FC = () => {
     setSyncing(true);
     let updatedCount = 0;
     try {
-      const evalsSnap = await getDocs(collection(db, 'evaluations'));
-      const batchSize = 50;
-      const batches = [];
-      const currentCriteriaIds = config.criteria.map(c => c.id);
+      const evals = localDb.getEvaluations();
+      evals.forEach((ev) => {
+        const oldScores = ev.scores || {};
+        const newScores: Record<string, number> = {};
+        let newTotal = 0;
 
-      const docs = evalsSnap.docs;
-      for (let i = 0; i < docs.length; i += batchSize) {
-        const batch = docs.slice(i, i + batchSize);
-        const updatePromises = batch.map(async (docSnap) => {
-          const evData = docSnap.data();
-          const oldScores = evData.scores || {};
-          const newScores: Record<string, number> = {};
-          let newTotal = 0;
-
-          // Only keep scores for current criteria
-          config.criteria.forEach(c => {
-            const score = oldScores[c.id] || 0;
-            newScores[c.id] = score;
-            newTotal += score;
-          });
-
-          await setDoc(docSnap.ref, {
-            scores: newScores,
-            totalScore: newTotal,
-            updatedAt: serverTimestamp()
-          }, { merge: true });
-          updatedCount++;
+        config.criteria?.forEach(c => {
+          const score = oldScores[c.id] || 0;
+          newScores[c.id] = score;
+          newTotal += score;
         });
-        await Promise.all(updatePromises);
-      }
+
+        localDb.updateEvaluation(ev.id, {
+          scores: newScores,
+          totalScore: newTotal,
+        });
+        updatedCount++;
+      });
 
       logAction('CRITERIA_SYNCED', 'all', 'evaluation', `تمت مزامنة معايير التقييم لعدد ${updatedCount} تقييم`);
       toast.success(`تمت المزامنة بنجاح لـ ${updatedCount} تقييم`);
@@ -121,6 +96,53 @@ export const SettingsPage: React.FC = () => {
     } finally {
       setSyncing(false);
     }
+  };
+
+  const handleExportBackup = () => {
+    try {
+      const json = localDb.exportBackupJson();
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `awael_backup_${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      toast.success('تم تصدير النسخة الاحتياطية بنجاح');
+    } catch (e: any) {
+      console.error(e);
+      toast.error('تعذر تصدير النسخة الاحتياطية');
+    }
+  };
+
+  const handleImportBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      try {
+        const content = event.target?.result as string;
+        localDb.importBackupJson(content);
+        setConfig(localDb.getConfig());
+        setUsers(localDb.getUsers());
+        toast.success('تم استيراد النسخة الاحتياطية بنجاح');
+      } catch (err: any) {
+        console.error(err);
+        toast.error(err?.message || 'ملف النسخة الاحتياطية غير صالح');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleResetAllData = () => {
+    if (!isAdmin) return;
+    if (!window.confirm('هل أنت متأكد من تصفير جميع بيانات المعلمين والتقييمات المحفوظة في هذا المتصفح؟ لا يمكن التراجع عن هذا الإجراء.')) return;
+    localDb.resetAllData();
+    logAction('DATA_RESET', 'all', 'config', 'تم تصفير بيانات المعلمين والتقييمات في المتصفح');
+    toast.success('تم تصفير بيانات المعلمين والتقييمات بنجاح');
   };
 
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -638,19 +660,37 @@ export const SettingsPage: React.FC = () => {
         <GlassCard hover={false} className="lg:col-span-2 space-y-4 p-4 md:p-6">
           <div className="flex items-center gap-2 text-rose-400 font-bold mb-2">
              <ShieldAlert size={20} />
-             <span className="text-sm md:text-base">إدارة البيانات</span>
+             <span className="text-sm md:text-base">إدارة البيانات (محفوظة في المتصفح)</span>
           </div>
+          <p className="text-xs text-white/40">
+            تُحفظ جميع الإعدادات والمعلمين والتقييمات تلقائياً في متصفحك، ويمكنك أخذ نسخة احتياطية أو استعادتها في أي وقت.
+          </p>
           <div className="flex flex-col sm:flex-row flex-wrap gap-3">
              <GlassButton 
+              onClick={handleResetAllData}
               className="flex-1 sm:flex-none border-red-500/30 bg-red-500/10 text-red-400 hover:bg-red-500/20 text-[10px] md:text-xs py-2 px-4 flex items-center justify-center gap-2"
               disabled={!isAdmin}
             >
                <RotateCcw size={16} />
                تصفير البيانات
              </GlassButton>
-             <GlassButton className="flex-1 sm:flex-none border-white/10 bg-white/5 text-white/60 text-[10px] md:text-xs py-2 px-4 flex items-center justify-center">
+             <GlassButton 
+              onClick={handleExportBackup}
+              className="flex-1 sm:flex-none border-emerald-500/30 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20 text-[10px] md:text-xs py-2 px-4 flex items-center justify-center gap-2"
+             >
+               <Download size={16} />
                تصدير نسخة احتياطية
              </GlassButton>
+             <label className="flex-1 sm:flex-none cursor-pointer rounded-xl border border-blue-500/30 bg-blue-500/10 text-blue-300 hover:bg-blue-500/20 text-[10px] md:text-xs py-2 px-4 flex items-center justify-center gap-2 font-semibold transition-all">
+               <Upload size={16} />
+               استيراد نسخة احتياطية
+               <input
+                 type="file"
+                 accept=".json,application/json"
+                 onChange={handleImportBackup}
+                 className="hidden"
+               />
+             </label>
           </div>
         </GlassCard>
       </div>
